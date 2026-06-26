@@ -1,0 +1,15 @@
+.git
+.gitignore
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.db
+.ipynb_checkpoints
+Include/
+Lib/
+Scripts/
+pyvenv.cfg
+app - backup*.py
+scratch/
+*.md

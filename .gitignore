@@ -1,0 +1,28 @@
+# Python Virtual Environment
+Include/
+Lib/
+Scripts/
+pyvenv.cfg
+share/
+etc/
+
+# Local Database & User Data (Important: prevents uploading local db to GitHub)
+free_user_data/
+premium_user_data/
+
+# Python Cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Workspace Backups
+app - backup*.py
+
+# Scratch scripts
+scratch/
+
+# OS/IDE files
+.DS_Store
+.idea/
+.vscode/
