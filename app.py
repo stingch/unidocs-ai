@@ -48,7 +48,23 @@ st.caption("實驗室公文與法規 RAG 檢索系統 -- 解決研究生報帳�
 # 2.1 API 密鑰與模型設定
 st.sidebar.markdown("---")
 st.sidebar.subheader("🔑 API 設定")
-api_key = st.sidebar.text_input("輸入 Gemini API Key:", type="password")
+# 從環境變數取得金鑰
+env_api_key = os.environ.get("GEMINI_API_KEY", "")
+
+# API Key 輸入框 (支援環境變數自動帶入，同時可手動輸入進行覆蓋)
+api_key_input = st.sidebar.text_input(
+    "輸入 Gemini API Key:",
+    type="password",
+    value=st.session_state.get("gemini_api_key_val", env_api_key),
+    placeholder="已啟用環境變數金鑰" if env_api_key else "請輸入您的 API Key",
+    help="系統會預設使用您在 Render 設定的環境變數。若您在此處輸入，則會以您輸入的金鑰為準。"
+)
+
+# 存回 session state
+st.session_state.gemini_api_key_val = api_key_input
+
+# 最終運作採用的 API Key
+api_key = api_key_input if api_key_input else env_api_key
 
 # 2.2 會員計劃與授權碼設定
 st.sidebar.markdown("---")
