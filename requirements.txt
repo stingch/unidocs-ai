@@ -131,3 +131,5 @@ websocket-client==1.9.0
 websockets==16.0
 yarl==1.24.2
 jieba
+langchain-text-splitters
+rank-bm25
