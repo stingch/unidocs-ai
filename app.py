@@ -1337,6 +1337,11 @@ else:
                     "document": doc,
                     "metadata": meta
                 })
+            
+            # debug
+            st.caption("🔬 向量通道：" + " | ".join(
+                f"[{i+1}] {r['metadata'].get('source','?')} P.{r['metadata'].get('page','?')}"
+                for i, r in enumerate(vector_results)))
 
             # B. 關鍵字檢索 (Sparse BM25 Search)
             bm25_results = []
@@ -1383,6 +1388,12 @@ else:
             except Exception as e:
                 st.warning(f"關鍵字檢索異常: {e}")
 
+            # debug
+            st.caption("🔬 BM25通道：" + " | ".join(
+                f"[{i+1}] {r['metadata'].get('source','?')} P.{r['metadata'].get('page','?')}"
+                for i, r in enumerate(bm25_results[:15])))
+
+
             # 混合重排 (Reciprocal Rank Fusion - RRF)
             rrf_k = 60
             rrf_scores = {}
@@ -1392,17 +1403,48 @@ else:
                 rrf_scores[res["id"]] = rrf_scores.get(res["id"], 0) + 1 / (rrf_k + i + 1)
 
             sorted_ids = sorted(rrf_scores.keys(), key=lambda x: rrf_scores[x], reverse=True)
-            top_k_ids = sorted_ids[:5]
+
+            # 候選池大小：啟用 rerank 時先取 15 個候選交給 LLM 重排，未啟用時直接取 5 個
+            candidate_pool_size = 15 if enable_rerank else 5
+            top_k_ids = sorted_ids[:candidate_pool_size]
+
+            # 依 ID 取得內容，組裝成候選片段清單（gemini_rerank 期待的格式：含 document 與 metadata 的 dict）
+            candidates = []
+            if top_k_ids:
+                all_data = collection.get(ids=top_k_ids, include=["documents", "metadatas"])
+                for doc_id in top_k_ids:
+                    doc_idx = all_data['ids'].index(doc_id)
+                    candidates.append({
+                        "id": doc_id,
+                        "document": all_data['documents'][doc_idx],
+                        "metadata": all_data['metadatas'][doc_idx]
+                    })
+
+            if enable_rerank and candidates:
+                # 【實驗儀表】RRF 完整候選池（rerank 前）——用來判斷 GT 片段是「沒進候選池」還是「被重排器淘汰」
+                st.caption("🧺 RRF 候選池：" + " | ".join(
+                    f"[{i+1}] {c['metadata'].get('source', '?')} P.{c['metadata'].get('page', '?')}"
+                    for i, c in enumerate(candidates)
+                ))
+
+                # 先存下 RRF 原始名次（id -> 名次），必須在 rerank 覆蓋 candidates 之前做
+                rrf_rank_map = {c["id"]: i + 1 for i, c in enumerate(candidates)}
+
+                # 二階段重排：top_n=5 與未啟用組對齊以控制變因；LLM 可能自行少選（過濾行為），記錄於備註欄
+                candidates = gemini_rerank(gemini_client, bg_model, search_query, candidates, top_n=5)
+                st.caption(f"🔄 已執行二階段重排 (Rerank)：{candidate_pool_size} 個候選 → {len(candidates)} 個片段")
+
+                # 【實驗儀表】重排後順序 + 每個片段的 RRF 原始名次
+                st.caption("↕️ 重排變化：" + " | ".join(
+                    f"[{i+1}] {c['metadata'].get('source', '?')} P.{c['metadata'].get('page', '?')}（RRF第{rrf_rank_map.get(c['id'], '?')}名）"
+                    for i, c in enumerate(candidates)
+                ))
 
             combined_context = []
             references = []
-
-            # 依 ID 重新取得內容
-            all_data = collection.get(ids=top_k_ids, include=["documents", "metadatas"])
-            for idx, doc_id in enumerate(top_k_ids):
-                doc_idx = all_data['ids'].index(doc_id)
-                chunk_text = all_data['documents'][doc_idx]
-                meta = all_data['metadatas'][doc_idx]
+            for idx, cand in enumerate(candidates):
+                chunk_text = cand["document"]
+                meta = cand["metadata"]
                 combined_context.append(f"【來源 {idx+1}】({meta.get('source', 'unknown')} - P.{meta.get('page', 'unknown')}):\n{chunk_text}")
                 references.append({
                     "source": meta.get('source'),
@@ -1411,6 +1453,11 @@ else:
                 })
 
             context_text = "\n\n".join(combined_context)
+
+            # 【實驗儀表】最終送入生成器的片段來源（RRF 版與 Rerank 版皆顯示）
+            st.caption("📋 最終片段來源：" + " | ".join(
+                f"[{i+1}] {r['source']} P.{r['page']}" for i, r in enumerate(references)
+            ))
 
         # 【RAG 核心步驟 2：Gemini 生成回答】
         with st.chat_message("assistant"):
