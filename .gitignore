@@ -1,2 +1,29 @@
-# Created by venv; see https://docs.python.org/3/library/venv.html
-*
+# Python Virtual Environment
+Include/
+Lib/
+Scripts/
+pyvenv.cfg
+share/
+etc/
+unidocs-venv/
+
+# Local Database & User Data
+free_user_data/
+premium_user_data/
+
+# Python Cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Workspace Backups
+app - backup*.py
+
+# Scratch scripts
+scratch/
+
+# OS/IDE files
+.DS_Store
+.idea/
+.vscode/
