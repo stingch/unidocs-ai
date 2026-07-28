@@ -11,25 +11,55 @@ class GeminiEmbeddingFunction:
         self.gemini_client = gemini_client
 
     def name(self) -> str:
-        return "text-embedding-004"
+        return "gemini-embedding-2"
+
+    def _embed_with_retry(self, contents: list[str]) -> list[list[float]]:
+        """單次 embed API 呼叫，僅對 429 限流重試（暫時性錯誤）；其餘錯誤大聲失敗。"""
+        import time
+        import sys
+        for attempt in range(4):  # 最多重試 3 次
+            try:
+                response = self.gemini_client.models.embed_content(
+                    model="gemini-embedding-2",
+                    contents=contents
+                )
+                return [emb.values for emb in response.embeddings]
+            except Exception as e:
+                if "429" in str(e) and attempt < 3:
+                    print(f"嵌入被限流，等 70 秒重試（第 {attempt+1} 次）", file=sys.stderr)
+                    time.sleep(70)
+                else:
+                    # 永久性錯誤（如模型下架 404）或重試耗盡：大聲失敗，絕不寫入殭屍向量
+                    print(f"Gemini embedding generation failed: {e}", file=sys.stderr)
+                    st.error(f"❌ 嵌入 API 呼叫失敗，已中止建庫/查詢：{e}")
+                    raise
 
     def __call__(self, input: list[str]) -> list[list[float]]:
-        try:
-            results = []
-            batch_size = 100
-            for i in range(0, len(input), batch_size):
-                batch_input = input[i : i + batch_size]
-                response = self.gemini_client.models.embed_content(
-                    model="text-embedding-004",
-                    contents=batch_input
-                )
-                results.extend([emb.values for emb in response.embeddings])
-            return results
-        except Exception as e:
-            import sys
-            print(f"Gemini embedding generation failed: {e}", file=sys.stderr)
-            # 發生異常時降級回傳 768 維的零向量，防止系統崩潰
-            return [[0.0] * 768] * len(input)
+        import time
+        import sys
+        results = []
+        batch_size = 10  # 每批約 4 千 token，遠低於免費層 TPM 30K 上限
+        for i in range(0, len(input), batch_size):
+            batch_input = input[i : i + batch_size]
+            embs = self._embed_with_retry(batch_input)
+
+            # 防呆：部分模型對多筆輸入僅回傳部分結果——筆數不符時降級為逐筆嵌入
+            if len(embs) != len(batch_input):
+                print(f"批次回傳 {len(embs)}/{len(batch_input)} 筆，降級為逐筆嵌入", file=sys.stderr)
+                embs = []
+                for text in batch_input:
+                    embs.extend(self._embed_with_retry([text]))
+                    time.sleep(1)  # 逐筆節流，遠低於 RPM 100
+
+            results.extend(embs)
+            if i + batch_size < len(input):
+                time.sleep(30)  # 批次間隔：每分鐘約 2 批 ≈ 8K token，僅用上限的 27%
+
+        # 最終防線：筆數不符絕不交貨，避免 Chroma 寫入不一致資料
+        if len(results) != len(input):
+            st.error(f"❌ 嵌入筆數不符（{len(results)}/{len(input)}），已中止建庫/查詢。")
+            raise RuntimeError(f"embedding count mismatch: {len(results)}/{len(input)}")
+        return results
 
     def embed_query(self, input: list[str]) -> list[list[float]]:
         return self.__call__(input)
@@ -571,7 +601,7 @@ def multimodal_parse_page(gemini_client, model_name, pdf_reader, page_num, raw_t
     # 2. 單頁 PDF 提取與多模態解析 (加入指數退避重試機制，提高對 503/429 錯誤的容錯度)
     import time
     max_retries = 3
-    retry_delay = 2.0
+    retry_delay = 20.0  # 429 多為每分鐘限流，2 秒重試必失敗；20→40 秒能跨過窗口
 
     for attempt in range(max_retries):
         try:
@@ -597,7 +627,8 @@ def multimodal_parse_page(gemini_client, model_name, pdf_reader, page_num, raw_t
                     prompt
                 ]
             )
-            markdown_text = response.text.strip()
+            # 防呆：安全過濾或空回應時 response.text 可能為 None，不可直接 .strip()
+            markdown_text = (response.text or "").strip()
             if markdown_text:
                 return markdown_text
         except Exception as e:
@@ -1337,11 +1368,12 @@ else:
                     "document": doc,
                     "metadata": meta
                 })
-            
-            # debug
+
+            # 【實驗儀表】向量通道獨立輸出（RRF 之前）
             st.caption("🔬 向量通道：" + " | ".join(
-                f"[{i+1}] {r['metadata'].get('source','?')} P.{r['metadata'].get('page','?')}"
-                for i, r in enumerate(vector_results)))
+                f"[{i+1}] {r['metadata'].get('source', '?')} P.{r['metadata'].get('page', '?')}"
+                for i, r in enumerate(vector_results)
+            ))
 
             # B. 關鍵字檢索 (Sparse BM25 Search)
             bm25_results = []
@@ -1388,11 +1420,11 @@ else:
             except Exception as e:
                 st.warning(f"關鍵字檢索異常: {e}")
 
-            # debug
+            # 【實驗儀表】BM25 通道獨立輸出（RRF 之前，取前 15）
             st.caption("🔬 BM25通道：" + " | ".join(
-                f"[{i+1}] {r['metadata'].get('source','?')} P.{r['metadata'].get('page','?')}"
-                for i, r in enumerate(bm25_results[:15])))
-
+                f"[{i+1}] {r['metadata'].get('source', '?')} P.{r['metadata'].get('page', '?')}"
+                for i, r in enumerate(bm25_results[:15])
+            ))
 
             # 混合重排 (Reciprocal Rank Fusion - RRF)
             rrf_k = 60
